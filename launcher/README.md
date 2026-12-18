@@ -55,6 +55,9 @@ Third-party notices: `THIRD_PARTY.md`.
 
 ## Links
 
+- Website: https://codecomplex.ru/
+- Discord: https://discord.gg/hrVv4f6hjC
+
 - Releases: https://github.com/Ne0n1xx/CMPLX-Client/releases
 - Latest launcher: https://github.com/Ne0n1xx/CMPLX-Client/releases/latest/download/CMPLX.exe
 - Latest client: https://github.com/Ne0n1xx/CMPLX-Client/releases/latest/download/client.dll

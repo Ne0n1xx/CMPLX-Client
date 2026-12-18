@@ -2,6 +2,9 @@
 
 Public release assets and launcher source for CMPLX.
 
+- **Website:** https://codecomplex.ru/
+- **Discord:** https://discord.gg/hrVv4f6hjC
+
 ## Downloads
 
 Stable links (always the latest non-prerelease release):
