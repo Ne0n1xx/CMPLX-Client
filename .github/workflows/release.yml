@@ -1,0 +1,23 @@
+﻿name: Publish CMPLX release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/CMPLX-Setup.exe
+            release-assets/client.dll
+          make_latest: true
+          generate_release_notes: true
