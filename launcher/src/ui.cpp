@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 extern HWND g_hwnd;
 
@@ -294,16 +295,23 @@ void DrawShell(AppState& app, bool main_view) {
 
     dl->AddRectFilled(ImVec2(0, 0), P(kW, kH), kCard, S(kRadius));
 
-    // Lavender plate: polygon(0 0, 62% 0, 82% 56%, 34% 56%, 16% 100%, 0 100%)
-    ImVec2 poly[] = {
-        P(0.f, 0.f),
-        P(kW * 0.62f, 0.f),
-        P(kW * 0.82f, kContentH * 0.56f),
-        P(kW * 0.34f, kContentH * 0.56f),
-        P(kW * 0.16f, kContentH),
-        P(0.f, kContentH),
-    };
-    dl->AddConcavePolyFilled(poly, IM_ARRAYSIZE(poly), kPrimary);
+    // Lavender plate: polygon(0 0, 62% 0, 82% 56%, 34% 56%, 16% 100%, 0 100%).
+    // The top-left corner follows the card's rounded edge, otherwise the square
+    // polygon would cover the transparent rounded corner of the layered window.
+    std::vector<ImVec2> poly;
+    poly.reserve(20);
+    poly.push_back(P(kRadius, 0.f));
+    poly.push_back(P(kW * 0.62f, 0.f));
+    poly.push_back(P(kW * 0.82f, kContentH * 0.56f));
+    poly.push_back(P(kW * 0.34f, kContentH * 0.56f));
+    poly.push_back(P(kW * 0.16f, kContentH));
+    poly.push_back(P(0.f, kContentH));
+    poly.push_back(P(0.f, kRadius));
+    for (int i = 1; i <= 10; ++i) {
+        const float a = 3.14159265f + (1.57079633f * static_cast<float>(i) / 10.f);
+        poly.push_back(P(kRadius + std::cos(a) * kRadius, kRadius + std::sin(a) * kRadius));
+    }
+    dl->AddConcavePolyFilled(poly.data(), static_cast<int>(poly.size()), kPrimary);
 
     TextSpaced(dl, g_display_b, 11.5f, P(kPad, 24.f), Mix(kPrimaryFg, kPrimary, 0.30f),
                main_view ? "ВЕРСИЯ КЛИЕНТА" : "ВЫБОР ВЕРСИИ", 2.0f);
@@ -347,12 +355,7 @@ void DrawMain(AppState& app) {
     Text(dl, g_display_m, vfs, P(toggle_x - 12.f, kContentH - 40.f + 7.f) - ImVec2(vts.x, 0.f), kMuted, vlabel);
     if (VsyncToggle(vsync_on)) {
         std::string err;
-        if (SetVsync(!vsync_on, err)) {
-            SetStatus(app, !vsync_on ? "VSync включён" : "VSync выключен");
-            if (app.game_running.load()) SetStatus(app, "VSync изменён — перезапусти Minecraft");
-        } else {
-            SetStatus(app, "Ошибка VSync: " + err);
-        }
+        if (!SetVsync(!vsync_on, err)) AppendLog("vsync: %s", err.c_str());
     }
 
     // footer buttons

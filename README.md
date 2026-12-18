@@ -7,11 +7,11 @@ Public release assets and launcher source for CMPLX.
 Stable links (always the latest non-prerelease release):
 
 ```
-https://github.com/Ne0n1xx/CMPLX-Client/releases/latest/download/CMPLX-Setup.exe
+https://github.com/Ne0n1xx/CMPLX-Client/releases/latest/download/CMPLX.exe
 https://github.com/Ne0n1xx/CMPLX-Client/releases/latest/download/client.dll
 ```
 
-`CMPLX-Setup.exe` is the portable launcher. It does not embed the client; it
+`CMPLX.exe` is the portable launcher. It does not embed the client; it
 downloads `client.dll` from the latest release on first launch.
 
 ## Source

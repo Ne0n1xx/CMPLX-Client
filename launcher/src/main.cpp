@@ -2,10 +2,10 @@
 #include "ui.hpp"
 
 #include <d3d11.h>
-#include <dwmapi.h>
-#include <shellapi.h>
 #include <commctrl.h>
 #include <windowsx.h>
+
+#include <cstring>
 
 #include "imgui.h"
 #include "backends/imgui_impl_dx11.h"
@@ -27,10 +27,17 @@ constexpr float kLogicalH = 470.f;
 
 ID3D11Device* g_device = nullptr;
 ID3D11DeviceContext* g_context = nullptr;
-IDXGISwapChain* g_swap = nullptr;
+ID3D11Texture2D* g_target = nullptr;
+ID3D11Texture2D* g_staging = nullptr;
 ID3D11RenderTargetView* g_rtv = nullptr;
 UINT g_width = 0;
 UINT g_height = 0;
+
+HDC g_memdc = nullptr;
+HBITMAP g_dib = nullptr;
+HGDIOBJ g_old_bmp = nullptr;
+void* g_dib_bits = nullptr;
+
 AppState g_app;
 
 float DpiScale(HWND hwnd) {
@@ -38,70 +45,93 @@ float DpiScale(HWND hwnd) {
     return dpi ? static_cast<float>(dpi) / 96.f : 1.f;
 }
 
-void UpdateRounded(HWND hwnd) {
-    RECT rc{};
-    GetClientRect(hwnd, &rc);
-    const int w = rc.right - rc.left;
-    const int h = rc.bottom - rc.top;
-    if (w <= 0 || h <= 0) return;
+void ReleaseOffscreen() {
+    if (g_rtv) {
+        g_rtv->Release();
+        g_rtv = nullptr;
+    }
+    if (g_staging) {
+        g_staging->Release();
+        g_staging = nullptr;
+    }
+    if (g_target) {
+        g_target->Release();
+        g_target = nullptr;
+    }
+    if (g_memdc) {
+        if (g_old_bmp) SelectObject(g_memdc, g_old_bmp);
+        g_old_bmp = nullptr;
+        DeleteDC(g_memdc);
+        g_memdc = nullptr;
+    }
+    if (g_dib) {
+        DeleteObject(g_dib);
+        g_dib = nullptr;
+    }
+    g_dib_bits = nullptr;
+}
 
-    // A window region gives the site's 2rem (32 px) radius on every Windows
-    // version; DWM's own rounding is much smaller.
-    const int radius = static_cast<int>(32.f * DpiScale(hwnd));
-    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
-    if (rgn) SetWindowRgn(hwnd, rgn, TRUE);
+bool CreateOffscreen(UINT w, UINT h) {
+    if (!g_device || w == 0 || h == 0) return false;
+    ReleaseOffscreen();
+    g_width = w;
+    g_height = h;
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = w;
+    desc.Height = h;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &g_target)) || !g_target) return false;
+    if (FAILED(g_device->CreateRenderTargetView(g_target, nullptr, &g_rtv)) || !g_rtv) return false;
+
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &g_staging)) || !g_staging) return false;
+
+    // 32-bit top-down DIB with premultiplied alpha for UpdateLayeredWindow.
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = static_cast<LONG>(w);
+    bmi.bmiHeader.biHeight = -static_cast<LONG>(h);
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    g_dib = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &g_dib_bits, nullptr, 0);
+    if (!g_dib || !g_dib_bits) return false;
+    g_memdc = CreateCompatibleDC(nullptr);
+    if (!g_memdc) return false;
+    g_old_bmp = SelectObject(g_memdc, g_dib);
+    return true;
 }
 
 bool CreateDevice(HWND hwnd) {
     RECT rc{};
     GetClientRect(hwnd, &rc);
-    g_width = static_cast<UINT>(rc.right - rc.left);
-    g_height = static_cast<UINT>(rc.bottom - rc.top);
-    if (g_width == 0 || g_height == 0) return false;
-
-    DXGI_SWAP_CHAIN_DESC sd{};
-    sd.BufferCount = 2;
-    sd.BufferDesc.Width = g_width;
-    sd.BufferDesc.Height = g_height;
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferDesc.RefreshRate.Numerator = 60;
-    sd.BufferDesc.RefreshRate.Denominator = 1;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hwnd;
-    sd.SampleDesc.Count = 1;
-    sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-    sd.Flags = 0;
+    const UINT w = static_cast<UINT>(rc.right - rc.left);
+    const UINT h = static_cast<UINT>(rc.bottom - rc.top);
+    if (w == 0 || h == 0) return false;
 
     D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL got{};
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels,
-                                               IM_ARRAYSIZE(levels), D3D11_SDK_VERSION, &sd, &g_swap, &g_device,
-                                               &got, &g_context);
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, IM_ARRAYSIZE(levels),
+                                   D3D11_SDK_VERSION, &g_device, &got, &g_context);
     if (FAILED(hr)) {
-        hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels,
-                                           IM_ARRAYSIZE(levels), D3D11_SDK_VERSION, &sd, &g_swap, &g_device, &got,
-                                           &g_context);
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, IM_ARRAYSIZE(levels),
+                               D3D11_SDK_VERSION, &g_device, &got, &g_context);
     }
     if (FAILED(hr)) return false;
-
-    ID3D11Texture2D* back = nullptr;
-    if (FAILED(g_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back)
-        return false;
-    g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
-    back->Release();
-    return g_rtv != nullptr;
+    return CreateOffscreen(w, h);
 }
 
 void CleanupDevice() {
-    if (g_rtv) {
-        g_rtv->Release();
-        g_rtv = nullptr;
-    }
-    if (g_swap) {
-        g_swap->Release();
-        g_swap = nullptr;
-    }
+    ReleaseOffscreen();
     if (g_context) {
         g_context->Release();
         g_context = nullptr;
@@ -112,24 +142,35 @@ void CleanupDevice() {
     }
 }
 
-void CreateRenderTarget() {
-    ID3D11Texture2D* back = nullptr;
-    if (SUCCEEDED(g_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) && back) {
-        g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
-        back->Release();
-    }
-}
-
 void Resize(UINT w, UINT h) {
     if (!g_device || w == 0 || h == 0) return;
-    if (g_rtv) {
-        g_rtv->Release();
-        g_rtv = nullptr;
+    CreateOffscreen(w, h);
+}
+
+void PresentLayered() {
+    if (!g_target || !g_staging || !g_memdc || !g_dib_bits) return;
+    g_context->CopyResource(g_staging, g_target);
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(g_context->Map(g_staging, 0, D3D11_MAP_READ, 0, &mapped)) || !mapped.pData) return;
+    const size_t row_bytes = static_cast<size_t>(g_width) * 4;
+    auto* dst = static_cast<unsigned char*>(g_dib_bits);
+    for (UINT y = 0; y < g_height; ++y) {
+        memcpy(dst + static_cast<size_t>(y) * row_bytes,
+               static_cast<const unsigned char*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch,
+               row_bytes);
     }
-    g_swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0);
-    g_width = w;
-    g_height = h;
-    CreateRenderTarget();
+    g_context->Unmap(g_staging, 0);
+
+    RECT rc{};
+    GetWindowRect(g_hwnd, &rc);
+    POINT dst_pt{rc.left, rc.top};
+    SIZE size{static_cast<LONG>(g_width), static_cast<LONG>(g_height)};
+    POINT src_pt{0, 0};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    HDC screen = GetDC(nullptr);
+    UpdateLayeredWindow(g_hwnd, screen, &dst_pt, &size, g_memdc, &src_pt, 0, &blend, ULW_ALPHA);
+    ReleaseDC(nullptr, screen);
 }
 
 void ShowLauncher(HWND hwnd) {
@@ -163,7 +204,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 RECT rc{};
                 GetClientRect(hwnd, &rc);
                 Resize(static_cast<UINT>(rc.right - rc.left), static_cast<UINT>(rc.bottom - rc.top));
-                UpdateRounded(hwnd);
             }
             return 0;
         case WM_DPICHANGED: {
@@ -173,11 +213,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             const int w = static_cast<int>(kLogicalW * s);
             const int h = static_cast<int>(kLogicalH * s);
             SetWindowPos(hwnd, nullptr, rc.left, rc.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-            UpdateRounded(hwnd);
             return 0;
         }
         case WM_ERASEBKGND:
-            return 1;
+        case WM_PAINT:
+            return 0;
         case WM_CLOSE:
             DestroyWindow(hwnd);
             return 0;
@@ -213,11 +253,9 @@ bool InitWindow(HINSTANCE inst) {
     const int x = work.left + ((work.right - work.left) - w) / 2;
     const int y = work.top + ((work.bottom - work.top) - h) / 2;
 
-    g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, kClass, kTitle, WS_POPUP, x, y, w, h, nullptr, nullptr, inst,
-                             nullptr);
+    g_hwnd = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_LAYERED, kClass, kTitle, WS_POPUP, x, y, w, h, nullptr,
+                             nullptr, inst, nullptr);
     if (!g_hwnd) return false;
-
-    UpdateRounded(g_hwnd);
     ShowWindow(g_hwnd, SW_SHOW);
     UpdateWindow(g_hwnd);
     return true;
@@ -317,11 +355,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         ImGui::End();
 
         ImGui::Render();
-        const float clear[4] = {11.f / 255.f, 11.f / 255.f, 11.f / 255.f, 1.f};
+        const float clear[4] = {0.f, 0.f, 0.f, 0.f};
         g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
         g_context->ClearRenderTargetView(g_rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        g_swap->Present(1, 0);
+        PresentLayered();
+        Sleep(16);
     }
 
     ImGui_ImplDX11_Shutdown();

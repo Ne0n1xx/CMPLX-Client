@@ -1305,6 +1305,17 @@ void StartLaunch(AppState& app) {
     }).detach();
 }
 
+static void SyncClientLog() {
+    const std::wstring src = JoinPath(JoinPath(LocalStateDir(), L"cmplx"), L"cmplx.log");
+    if (!FileExists(src)) return;
+    if (!EnsureDir(LogsDir())) return;
+    const std::wstring dst = JoinPath(LogsDir(), L"client.log");
+    const std::wstring tmp = dst + L".tmp";
+    if (CopyFileW(src.c_str(), tmp.c_str(), FALSE)) {
+        MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    }
+}
+
 void RefreshGameStatus(AppState& app) {
     const DWORD pid = FindGamePid();
     app.game_running = pid != 0;
@@ -1320,5 +1331,13 @@ void RefreshGameStatus(AppState& app) {
         const GameInfo game = DetectGame();
         std::lock_guard<std::mutex> lock(app.mu);
         app.game = game;
+    }
+
+    // Keep the user-facing logs folder useful: copy the client log next to
+    // launcher.log every couple of seconds while the launcher is alive.
+    static ULONGLONG last_log = 0;
+    if (now - last_log > 2500) {
+        last_log = now;
+        SyncClientLog();
     }
 }

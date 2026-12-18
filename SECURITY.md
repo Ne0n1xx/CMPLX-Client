@@ -18,6 +18,6 @@ a link to this repository.
 ## Latest files
 
 ```
-https://github.com/Ne0n1xx/CMPLX-Client/releases/latest/download/CMPLX-Setup.exe
+https://github.com/Ne0n1xx/CMPLX-Client/releases/latest/download/CMPLX.exe
 https://github.com/Ne0n1xx/CMPLX-Client/releases/latest/download/client.dll
 ```
