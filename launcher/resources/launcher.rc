@@ -1,0 +1,12 @@
+﻿#include <windows.h>
+
+101 ICON "cmplx.ico"
+
+
+1 24 "launcher.manifest"
+
+105 RCDATA "fonts/Unbounded-Medium.ttf"
+106 RCDATA "fonts/Unbounded-Bold.ttf"
+107 RCDATA "fonts/Unbounded-ExtraBold.ttf"
+108 RCDATA "fonts/Manrope-Medium.ttf"
+109 RCDATA "fonts/Manrope-Bold.ttf"
