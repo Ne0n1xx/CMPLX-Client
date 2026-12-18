@@ -1,0 +1,25 @@
+﻿name: Update client.dll asset
+
+# Lets us ship a fixed client without touching the launcher tag or its version.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'release-assets/client.dll'
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace client.dll in the latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "latest release: $TAG"
+          gh release delete-asset "$TAG" client.dll --repo "$GITHUB_REPOSITORY" --yes || true
+          gh release upload "$TAG" release-assets/client.dll --repo "$GITHUB_REPOSITORY" --clobber
