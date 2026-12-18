@@ -636,7 +636,7 @@ void UiDraw(AppState& app) {
     dl->AddRect(P(0.75f, 0.75f), P(kW - 0.75f, kH - 0.75f), kBorder, S(kRadius - 0.75f), 0, S(1.5f));
     WindowControls();
 }
-void UiDrawUpdateOverlay() {
+void UiDrawUpdateOverlay(AppState& app) {
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     const ImVec2 size = ImGui::GetIO().DisplaySize;
     // The wash follows the card's rounded silhouette, otherwise the square
@@ -657,6 +657,17 @@ void UiDrawUpdateOverlay() {
                         kPrimary, 16);
     dl->AddCircleFilled(ImVec2(c.x + std::cos(a1) * radius, c.y + std::sin(a1) * radius), thickness * 0.5f,
                         kPrimary, 16);
+
+    // Percent tells "slow" apart from "stuck": a frozen number means the
+    // download stalled, a growing one just needs time.
+    const float progress = app.launcher_update_progress.load();
+    if (progress > 0.01f && progress < 0.999f) {
+        char text[16]{};
+        snprintf(text, sizeof(text), "%d%%", static_cast<int>(progress * 100.f));
+        const ImVec2 ts = TextSize(g_body_b, 12.f, text);
+        Text(dl, g_body_b, 12.f, ImVec2(c.x - ts.x * 0.5f, c.y + radius + S(16.f)),
+             WithAlpha(kPrimary, 0.85f), text);
+    }
 }
 
 bool UiHitTest(int x, int y) {

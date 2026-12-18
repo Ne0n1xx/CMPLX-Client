@@ -38,6 +38,56 @@ bool Crack(const std::wstring& url, std::wstring& host, std::wstring& path, INTE
 
 }  // namespace
 
+namespace {
+
+// Browsers use the WinINET/WinHTTP proxy settings of the current user; our
+// WinHTTP sessions used to ignore them entirely, so on machines behind a
+// VPN/proxy the browser could download a release while the launcher hung.
+struct UserProxy {
+    bool loaded = false;
+    bool autodetect = false;
+    std::wstring proxy;
+    std::wstring bypass;
+};
+
+const UserProxy& ProxySettings() {
+    static UserProxy cfg;
+    if (!cfg.loaded) {
+        cfg.loaded = true;
+        WINHTTP_CURRENT_USER_IE_PROXY_CONFIG ie{};
+        if (WinHttpGetIEProxyConfigForCurrentUser(&ie)) {
+            cfg.autodetect = ie.fAutoDetect != FALSE;
+            if (ie.lpszProxy) cfg.proxy = ie.lpszProxy;
+            if (ie.lpszProxyBypass) cfg.bypass = ie.lpszProxyBypass;
+            if (ie.lpszProxy) GlobalFree(ie.lpszProxy);
+            if (ie.lpszProxyBypass) GlobalFree(ie.lpszProxyBypass);
+            if (ie.lpszAutoConfigUrl) GlobalFree(ie.lpszAutoConfigUrl);
+        }
+    }
+    return cfg;
+}
+
+void ApplyUserProxy(HINTERNET session) {
+    if (!session) return;
+    const UserProxy& cfg = ProxySettings();
+    if (cfg.proxy.empty() && !cfg.autodetect) return;
+
+    WINHTTP_PROXY_INFO info{};
+    if (!cfg.proxy.empty()) {
+        info.dwAccessType = WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+        info.lpszProxy = const_cast<wchar_t*>(cfg.proxy.c_str());
+        info.lpszProxyBypass =
+            cfg.bypass.empty() ? WINHTTP_NO_PROXY_BYPASS : const_cast<wchar_t*>(cfg.bypass.c_str());
+    } else {
+        info.dwAccessType = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+        info.lpszProxy = WINHTTP_NO_PROXY_NAME;
+        info.lpszProxyBypass = WINHTTP_NO_PROXY_BYPASS;
+    }
+    WinHttpSetOption(session, WINHTTP_OPTION_PROXY, &info, sizeof(info));
+}
+
+}  // namespace
+
 std::string HttpGet(const std::wstring& url, const std::wstring& headers, std::string& err) {
     std::wstring host, path;
     INTERNET_PORT port = 0;
@@ -51,6 +101,7 @@ std::string HttpGet(const std::wstring& url, const std::wstring& headers, std::s
         err = "WinHttpOpen failed";
         return {};
     }
+    ApplyUserProxy(session.h);
     WinHttpSetTimeouts(session.h, 10000, 10000, 15000, 20000);
 
     InternetHandle connect;
@@ -133,7 +184,8 @@ bool HttpDownloadFile(const std::wstring& url, const std::wstring& dest,
         err = "WinHttpOpen failed";
         return false;
     }
-    WinHttpSetTimeouts(session.h, 15000, 15000, 30000, 60000);
+    ApplyUserProxy(session.h);
+    WinHttpSetTimeouts(session.h, 15000, 15000, 30000, 20000);
 
     InternetHandle connect;
     connect.h = WinHttpConnect(session.h, host.c_str(), port, 0);
@@ -257,6 +309,7 @@ bool HttpProbe(const std::wstring& url, HttpProbeResult& out, std::string& err) 
         err = "WinHttpOpen failed";
         return false;
     }
+    ApplyUserProxy(session.h);
     WinHttpSetTimeouts(session.h, 10000, 10000, 15000, 20000);
 
     InternetHandle connect;

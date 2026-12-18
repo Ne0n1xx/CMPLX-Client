@@ -77,7 +77,7 @@ target_compile_options(CMPLX PRIVATE /W4 /permissive- /utf-8 /EHsc
 target_link_options(CMPLX PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF> /MANIFEST:NO)
 target_compile_definitions(CMPLX PRIVATE
   UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
-  CMPLX_LAUNCHER_VERSION="1.2"
+  CMPLX_LAUNCHER_VERSION="1.3"
 )
 
 set_target_properties(CMPLX PROPERTIES

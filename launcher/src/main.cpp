@@ -705,7 +705,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             ImGui_ImplDX11_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
-            UiDrawUpdateOverlay();
+            UiDrawUpdateOverlay(g_app);
             ImGui::Render();
             g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
             ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
