@@ -1087,6 +1087,15 @@ void CheckLauncherUpdate(AppState& app) {
             AppendLog("launcher update: cannot place the new launcher");
             return;
         }
+        // Antivirus can delete the fresh binary right after it lands on disk.
+        // Never leave the install without an executable: roll the old one back.
+        if (!FileExists(exe)) {
+            const bool restored = MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+            app.launcher_update_downloading = false;
+            AppendLog("launcher update: new build disappeared, rollback %s",
+                      restored ? "ok" : "failed");
+            return;
+        }
 
         app.launcher_update_progress = 1.f;
         app.launcher_update_downloading = false;
