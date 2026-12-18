@@ -33,6 +33,9 @@ is unavailable and no local `client.dll` exists, launch fails with an error.
 - Only supports Minecraft Bedrock 1.20.81 unless a newer client build is added.
 - `Switch` installs supported game versions; `client.dll` is updated from the
   latest GitHub release before every launch (ETag check).
+- On start the launcher also checks its own version against the latest release.
+  If a newer one exists it downloads `CMPLX.exe`, replaces itself and restarts,
+  showing a blurred backdrop with a spinner while it happens.
 - VSync is the only user-facing setting; the UWP power-throttling fix is always
   applied.
 - No installer, no WebView2, no .NET.

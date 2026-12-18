@@ -69,7 +69,7 @@ target_include_directories(CMPLX PRIVATE
 )
 
 target_link_libraries(CMPLX PRIVATE
-  imgui_lib d3d11 dxgi dwmapi shell32 ole32 winhttp bcrypt comdlg32 shlwapi advapi32 comctl32
+  imgui_lib d3d11 dxgi d3dcompiler dwmapi shell32 ole32 winhttp bcrypt comdlg32 shlwapi advapi32 comctl32
 )
 
 target_compile_options(CMPLX PRIVATE /W4 /permissive- /utf-8 /EHsc
@@ -77,7 +77,7 @@ target_compile_options(CMPLX PRIVATE /W4 /permissive- /utf-8 /EHsc
 target_link_options(CMPLX PRIVATE $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF> /MANIFEST:NO)
 target_compile_definitions(CMPLX PRIVATE
   UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS
-  CMPLX_LAUNCHER_VERSION="0.3.2"
+  CMPLX_LAUNCHER_VERSION="1.1"
 )
 
 set_target_properties(CMPLX PROPERTIES

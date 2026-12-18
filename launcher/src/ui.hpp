@@ -5,6 +5,7 @@
 
 void UiInit();
 void UiDraw(AppState& app);
+void UiDrawUpdateOverlay();
 float UiScale();
 bool UiHitTest(int x, int y);
 

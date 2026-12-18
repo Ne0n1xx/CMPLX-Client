@@ -939,6 +939,162 @@ void FetchReleases(AppState& app) {
     }).detach();
 }
 
+// Compares dotted versions ("v1.2.0" vs "1.1"). Returns true when candidate is newer.
+static bool VersionIsNewer(const std::string& candidate, const std::string& current) {
+    auto parse = [](const std::string& text) {
+        std::vector<int> parts;
+        int value = -1;
+        for (char c : text) {
+            if (c >= '0' && c <= '9') {
+                value = (value < 0 ? 0 : value) * 10 + (c - '0');
+            } else if (value >= 0) {
+                parts.push_back(value);
+                value = -1;
+            }
+        }
+        if (value >= 0) parts.push_back(value);
+        return parts;
+    };
+    const std::vector<int> a = parse(candidate);
+    const std::vector<int> b = parse(current);
+    const size_t count = std::max(a.size(), b.size());
+    for (size_t i = 0; i < count; ++i) {
+        const int av = i < a.size() ? a[i] : 0;
+        const int bv = i < b.size() ? b[i] : 0;
+        if (av != bv) return av > bv;
+    }
+    return false;
+}
+
+static std::wstring SelfExePath() {
+    wchar_t buf[MAX_PATH * 4]{};
+    const DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    if (len == 0 || len >= std::size(buf)) return {};
+    return std::wstring(buf, len);
+}
+
+static bool LooksLikeLauncherExe(const std::wstring& path) {
+    std::ifstream in{fs::path(path), std::ios::binary};
+    if (!in) return false;
+    char sig[2]{};
+    in.read(sig, 2);
+    if (!in) return false;
+    if (sig[0] != 'M' || sig[1] != 'Z') return false;
+    std::error_code ec;
+    const auto size = fs::file_size(fs::path(path), ec);
+    return !ec && size > 512 * 1024;
+}
+
+void CleanupOldLauncher() {
+    const std::wstring exe = SelfExePath();
+    if (exe.empty()) return;
+    DeleteFileW((exe + L".old").c_str());
+}
+
+void CheckLauncherUpdate(AppState& app) {
+    std::thread([&app]() {
+        std::string err;
+        const std::string body = HttpGet(
+            L"https://api.github.com/repos/Ne0n1xx/CMPLX-Client/releases/latest",
+            L"Accept: application/vnd.github+json\r\nUser-Agent: CMPLX-Launcher\r\n", err);
+        if (body.empty()) {
+            AppendLog("launcher update: %s", err.empty() ? "empty response" : err.c_str());
+            return;
+        }
+
+        std::string tag;
+        std::string page_url;
+        std::string asset_url;
+        try {
+            json j = json::parse(body);
+            tag = j.value("tag_name", "");
+            page_url = j.value("html_url", "");
+            if (j.contains("assets") && j["assets"].is_array()) {
+                for (const auto& a : j["assets"]) {
+                    if (a.value("name", "") != "CMPLX.exe") continue;
+                    asset_url = a.value("browser_download_url", "");
+                    break;
+                }
+            }
+        } catch (const std::exception& e) {
+            AppendLog("launcher update: %s", e.what());
+            return;
+        }
+        if (tag.empty()) {
+            AppendLog("launcher update: no tag in response");
+            return;
+        }
+        if (!VersionIsNewer(tag, CMPLX_LAUNCHER_VERSION)) {
+            AppendLog("launcher update: up to date (%s, current %s)", tag.c_str(), CMPLX_LAUNCHER_VERSION);
+            return;
+        }
+
+        // Remember the release for the fallback button; auto-update replaces it
+        // with the direct CMPLX.exe download when the asset exists.
+        {
+            std::lock_guard<std::mutex> lock(app.mu);
+            app.launcher_update_version = tag;
+            app.launcher_update_url = asset_url.empty() ? page_url : asset_url;
+        }
+        app.launcher_update_available = true;
+
+        if (asset_url.empty()) {
+            AppendLog("launcher update: %s has no CMPLX.exe asset, leaving the manual link", tag.c_str());
+            return;
+        }
+        const std::wstring exe = SelfExePath();
+        if (exe.empty()) {
+            AppendLog("launcher update: cannot resolve launcher path");
+            return;
+        }
+
+        const std::wstring temp = exe + L".new";
+        DeleteFileW(temp.c_str());
+        app.launcher_update_progress = 0.f;
+        app.launcher_update_downloading = true;
+        AppendLog("launcher update: %s available, downloading", tag.c_str());
+
+        std::string download_err;
+        const bool downloaded = HttpDownloadFile(
+            Wide(asset_url), temp,
+            [&app](uint64_t done, uint64_t total) {
+                app.launcher_update_progress =
+                    total ? static_cast<float>(done) / static_cast<float>(total) : 0.f;
+            },
+            download_err);
+
+        if (!downloaded || !LooksLikeLauncherExe(temp)) {
+            DeleteFileW(temp.c_str());
+            app.launcher_update_downloading = false;
+            AppendLog("launcher update: download failed (%s)",
+                      downloaded ? "not a valid executable" : download_err.c_str());
+            return;
+        }
+
+        // A running executable can be renamed on NTFS, then the fresh one takes
+        // its place; the main loop restarts the process right after this.
+        const std::wstring old = exe + L".old";
+        DeleteFileW(old.c_str());
+        if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(temp.c_str());
+            app.launcher_update_downloading = false;
+            AppendLog("launcher update: cannot rename the running launcher");
+            return;
+        }
+        if (!MoveFileExW(temp.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
+            app.launcher_update_downloading = false;
+            AppendLog("launcher update: cannot place the new launcher");
+            return;
+        }
+
+        app.launcher_update_progress = 1.f;
+        app.launcher_update_downloading = false;
+        AppendLog("launcher update: %s installed, restarting", tag.c_str());
+        app.launcher_restarting = true;
+    }).detach();
+}
+
 void DownloadRelease(AppState& app, const ReleaseInfo& release) {
     if (release.dll_url.empty()) {
         SetToast(app, "В релизе нет cmplx.dll");

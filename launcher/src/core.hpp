@@ -62,6 +62,12 @@ struct AppState {
     std::atomic<double> launch_done_until{0.0};
 
     std::atomic<bool> installing{false};
+    std::atomic<bool> launcher_update_available{false};
+    std::atomic<bool> launcher_update_downloading{false};
+    std::atomic<bool> launcher_restarting{false};
+    std::atomic<float> launcher_update_progress{0.f};
+    std::string launcher_update_version;
+    std::string launcher_update_url;
     std::atomic<float> install_progress{0.f};
     std::string install_status;   // protected by mu
     std::string install_version;  // protected by mu
@@ -132,6 +138,8 @@ const std::vector<VersionEntry>& SupportedVersions();
 void StartInstall(AppState& app, const std::string& version, const std::string& url,
                   const std::string& sha256);
 void FetchReleases(AppState& app);
+void CheckLauncherUpdate(AppState& app);
+void CleanupOldLauncher();
 void DownloadRelease(AppState& app, const ReleaseInfo& release);
 
 // ---------------------------------------------------------------- options.txt

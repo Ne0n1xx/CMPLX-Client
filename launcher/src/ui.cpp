@@ -36,13 +36,22 @@ ImFont* g_display_b = nullptr;
 ImFont* g_display_xb = nullptr;
 ImFont* g_body_m = nullptr;
 ImFont* g_body_b = nullptr;
+ImFont* g_version = nullptr;
 float g_scale = 1.f;
 float g_toggle_anim = -1.f;
 bool g_last_switch = false;
 std::vector<ImVec4> g_version_buttons;
+ImVec4 g_update_button{0.f, 0.f, 0.f, 0.f};
 ImVector<ImWchar> g_big_ranges;
+ImVector<ImWchar> g_version_ranges;
+bool g_input_locked = false;
+
+// Flip-In-X state for the big title (1.20.81 / Bedrock).
+double g_title_anim_start = 0.0;
+bool g_title_anim_primed = false;
 
 const char* kClientVersion = "1.20.81";
+constexpr float kTitleAnimSeconds = 0.45f;
 
 float S(float v) { return v * g_scale; }
 ImVec2 P(float x, float y) { return ImVec2(x * g_scale, y * g_scale); }
@@ -69,6 +78,34 @@ void Text(ImDrawList* dl, ImFont* font, float px, ImVec2 pos, ImU32 color, const
 ImVec2 TextSize(ImFont* font, float px, const std::string& text) {
     if (!font || text.empty()) return ImVec2(0, 0);
     return font->CalcTextSizeA(S(px), FLT_MAX, 0.f, text.c_str());
+}
+
+float EaseOutCubic(float t) {
+    const float u = 1.f - t;
+    return 1.f - u * u * u;
+}
+
+// Flip-In-X from Canvas: the glyphs are squashed vertically to nothing around
+// their center line and unfold while fading in.
+void TextFlipInX(ImDrawList* dl, ImFont* font, float px, ImVec2 pos, ImU32 color, const std::string& text,
+                 float t) {
+    if (!font || text.empty()) return;
+    const float p = std::clamp(t, 0.f, 1.f);
+    if (p <= 0.001f) return;
+    const int first = dl->VtxBuffer.Size;
+    dl->AddText(font, S(px), pos, color, text.c_str());
+    const int last = dl->VtxBuffer.Size;
+    const float sy = std::max(0.02f, EaseOutCubic(p));
+    const float alpha = std::clamp(p * 1.7f, 0.f, 1.f);
+    const ImVec2 size = font->CalcTextSizeA(S(px), FLT_MAX, 0.f, text.c_str());
+    const float cy = pos.y + size.y * 0.5f;
+    for (int i = first; i < last; ++i) {
+        ImDrawVert& v = dl->VtxBuffer[i];
+        v.pos.y = cy + (v.pos.y - cy) * sy;
+        const ImU32 c = v.col;
+        const ImU32 a = static_cast<ImU32>(((c >> IM_COL32_A_SHIFT) & 0xFF) * alpha);
+        v.col = (c & ~(0xFFu << IM_COL32_A_SHIFT)) | (a << IM_COL32_A_SHIFT);
+    }
 }
 
 std::string Ellipsize(ImFont* font, float px, const std::string& text, float max_w) {
@@ -111,12 +148,12 @@ void WindowControls() {
     ImGui::SetCursorScreenPos(ImVec2(close_c.x - S(14.f), close_c.y - S(14.f)));
     ImGui::InvisibleButton("##close", ImVec2(S(28.f), S(28.f)));
     const bool close_hov = ImGui::IsItemHovered();
-    if (ImGui::IsItemClicked()) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+    if (!g_input_locked && ImGui::IsItemClicked()) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
 
     ImGui::SetCursorScreenPos(ImVec2(min_c.x - S(14.f), min_c.y - S(14.f)));
     ImGui::InvisibleButton("##min", ImVec2(S(28.f), S(28.f)));
     const bool min_hov = ImGui::IsItemHovered();
-    if (ImGui::IsItemClicked()) ShowWindow(g_hwnd, SW_MINIMIZE);
+    if (!g_input_locked && ImGui::IsItemClicked()) PostMessageW(g_hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
 
     const ImU32 cc = close_hov ? kForeground : kMuted;
     const ImU32 mc = min_hov ? kForeground : kMuted;
@@ -136,12 +173,21 @@ struct ButtonStyle {
     float progress_t = 0.f;
 };
 
+// Solid folder silhouette (Font Awesome "folder" from folder.svg), filled with
+// the same colour as the button label.
+void DrawFolderIcon(ImDrawList* dl, ImVec2 at, float size, ImU32 color) {
+    const float r = size * 0.16f;
+    dl->AddRectFilled(ImVec2(at.x + size * 0.05f, at.y), ImVec2(at.x + size * 0.60f, at.y + size * 0.38f), color,
+                      r, ImDrawFlags_RoundCornersTop);
+    dl->AddRectFilled(ImVec2(at.x, at.y + size * 0.20f), ImVec2(at.x + size, at.y + size), color, r);
+}
+
 bool FooterButton(const char* id, ImVec2 a, ImVec2 b, const std::string& label, const ButtonStyle& st,
                   bool icon_folder = false) {
     ImGui::SetCursorScreenPos(a);
     ImGui::InvisibleButton(id, ImVec2(b.x - a.x, b.y - a.y));
     const bool hovered = ImGui::IsItemHovered() && !st.disabled;
-    const bool clicked = !st.disabled && ImGui::IsItemClicked();
+    const bool clicked = !st.disabled && !g_input_locked && ImGui::IsItemClicked();
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float h = b.y - a.y;
@@ -160,19 +206,18 @@ bool FooterButton(const char* id, ImVec2 a, ImVec2 b, const std::string& label, 
         dl->PopClipRect();
     }
 
-    ImFont* font = st.bold ? g_body_b : g_body_m;
-    const float fs = 14.f;
+    ImFont* font = g_body_b;
+    const float fs = 17.f;
     const ImVec2 ts = TextSize(font, fs, label);
-    float x = a.x + ((b.x - a.x) - ts.x) * 0.5f;
+    const float isz = S(17.f);
+    const float icon_gap = S(9.f);
+    const float group_w = ts.x + (icon_folder ? isz + icon_gap : 0.f);
+    float x = a.x + ((b.x - a.x) - group_w) * 0.5f;
     const float y = a.y + (h - ts.y) * 0.5f;
     if (icon_folder) {
-        const float isz = S(15.f);
-        const ImVec2 ic(x - isz - S(8.f), a.y + (h - isz) * 0.5f);
-        dl->AddRect(ic, ImVec2(ic.x + isz, ic.y + isz * 0.78f), st.disabled ? kMuted : st.text, S(2.f), 0,
-                    S(1.3f));
-        dl->AddLine(ImVec2(ic.x, ic.y + isz * 0.22f), ImVec2(ic.x + isz * 0.38f, ic.y + isz * 0.22f),
-                    st.disabled ? kMuted : st.text, S(1.3f));
-        x += S(4.f);
+        const ImVec2 ic(x, a.y + (h - isz) * 0.5f);
+        DrawFolderIcon(dl, ic, isz, st.disabled ? kMuted : st.text);
+        x += isz + icon_gap;
     }
     const ImU32 text_col = st.disabled ? (st.accent ? Mix(kPrimaryFg, kCard, 0.35f) : Mix(kMuted, kCard, 0.18f)) : st.text;
     Text(dl, font, fs, ImVec2(x, y), text_col, label);
@@ -184,7 +229,7 @@ bool VersionPill(const char* id, ImVec2 a, ImVec2 b, const std::string& label, b
     ImGui::SetCursorScreenPos(a);
     ImGui::InvisibleButton(id, ImVec2(b.x - a.x, b.y - a.y));
     const bool hovered = enabled && ImGui::IsItemHovered();
-    const bool clicked = enabled && !installed && ImGui::IsItemClicked();
+    const bool clicked = enabled && !installed && !g_input_locked && ImGui::IsItemClicked();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float h = b.y - a.y;
     const float rounding = h * 0.5f;
@@ -287,29 +332,32 @@ bool VsyncToggle(bool on) {
     const ImU32 knob = Mix(kMuted, kPrimaryFg, g_toggle_anim);
     dl->AddCircleFilled(ImVec2(cx, a.y + h * 0.5f), kr, knob, 20);
     (void)hovered;
-    return clicked;
+    return clicked && !g_input_locked;
 }
 
-void DrawShell(AppState& app, bool main_view) {
+void DrawShell(AppState& app, bool main_view, float title_t) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     dl->AddRectFilled(ImVec2(0, 0), P(kW, kH), kCard, S(kRadius));
 
     // Lavender plate: polygon(0 0, 62% 0, 82% 56%, 34% 56%, 16% 100%, 0 100%).
-    // The top-left corner follows the card's rounded edge, otherwise the square
-    // polygon would cover the transparent rounded corner of the layered window.
+    // Edges are inset by 1px so the card outline sits on top cleanly and no
+    // background leaks past it. The top-left corner follows the card's rounded
+    // edge, otherwise the square polygon would cover the transparent corner.
+    const float inset = 1.f;
+    const float r = kRadius - inset;
     std::vector<ImVec2> poly;
-    poly.reserve(20);
-    poly.push_back(P(kRadius, 0.f));
-    poly.push_back(P(kW * 0.62f, 0.f));
+    poly.reserve(32);
+    poly.push_back(P(kRadius, inset));
+    poly.push_back(P(kW * 0.62f, inset));
     poly.push_back(P(kW * 0.82f, kContentH * 0.56f));
     poly.push_back(P(kW * 0.34f, kContentH * 0.56f));
     poly.push_back(P(kW * 0.16f, kContentH));
-    poly.push_back(P(0.f, kContentH));
-    poly.push_back(P(0.f, kRadius));
-    for (int i = 1; i <= 10; ++i) {
-        const float a = 3.14159265f + (1.57079633f * static_cast<float>(i) / 10.f);
-        poly.push_back(P(kRadius + std::cos(a) * kRadius, kRadius + std::sin(a) * kRadius));
+    poly.push_back(P(inset, kContentH));
+    poly.push_back(P(inset, kRadius));
+    for (int i = 1; i <= 24; ++i) {
+        const float a = 3.14159265f + (1.57079633f * static_cast<float>(i) / 24.f);
+        poly.push_back(P(kRadius + std::cos(a) * r, kRadius + std::sin(a) * r));
     }
     dl->AddConcavePolyFilled(poly.data(), static_cast<int>(poly.size()), kPrimary);
 
@@ -317,7 +365,16 @@ void DrawShell(AppState& app, bool main_view) {
                main_view ? "ВЕРСИЯ КЛИЕНТА" : "ВЫБОР ВЕРСИИ", 2.0f);
 
     const std::string big = main_view ? kClientVersion : "Bedrock";
-    Text(dl, g_display_xb, 70.f, P(kPad, 120.f), kPrimaryFg, big);
+    TextFlipInX(dl, g_display_xb, 70.f, P(kPad, 120.f), kPrimaryFg, big, title_t);
+
+    if (!main_view) {
+        // Launcher version, bottom-left inside the lavender plate: same colour
+        // and typeface as the "Bedrock" title, still small next to it.
+        const float vx = kPad - 4.f;
+        Text(dl, g_version, 22.f, P(vx, kContentH - 36.f), kPrimaryFg, "v");
+        const float vw = TextSize(g_version, 22.f, "v").x / g_scale;
+        Text(dl, g_version, 22.f, P(vx + vw + 2.5f, kContentH - 36.f), kPrimaryFg, CMPLX_LAUNCHER_VERSION);
+    }
 
     // footer separator
     dl->AddLine(P(0.f, kFooterY), P(kW, kFooterY), kBorder, S(1.f));
@@ -414,9 +471,9 @@ void DrawSwitch(AppState& app) {
         const bool installed = app.game.installed && app.game.display == v.version;
         const float text_w = TextSize(g_display_m, pill_fs, v.version).x / g_scale;
         const float w = pill_pad + text_w + (installed ? 17.f : 0.f);
-        const ImVec2 a = P(px, kContentH - 92.f);
-        const ImVec2 b = P(px + w, kContentH - 92.f + pill_h);
-        g_version_buttons.emplace_back(px, kContentH - 92.f, px + w, kContentH - 92.f + pill_h);
+        const ImVec2 a = P(px, kContentH - 100.f);
+        const ImVec2 b = P(px + w, kContentH - 100.f + pill_h);
+        g_version_buttons.emplace_back(px, kContentH - 100.f, px + w, kContentH - 100.f + pill_h);
         const std::string id = "##ver" + v.version;
         if (VersionPill(id.c_str(), a, b, v.version, installed, !installing)) {
             StartInstall(app, v.version, v.url, v.sha256);
@@ -449,9 +506,41 @@ void DrawSwitch(AppState& app) {
     } else {
         current = "Сейчас у вас: " + (app.game.installed ? app.game.display : std::string("Minecraft не найден"));
     }
-    const ImVec2 cts = TextSize(g_body_m, 11.5f, current);
-    Text(dl, g_body_m, 11.5f, ImVec2(S(kW - kPad) - cts.x, S(kContentH - 56.f)), current_col,
-         Ellipsize(g_body_m, 11.5f, current, S(kW - kPad * 2.f)));
+    const ImVec2 cts = TextSize(g_body_b, 15.f, current);
+    Text(dl, g_body_b, 15.f, ImVec2(S(kW - kPad) - cts.x, S(kContentH - 62.f)), current_col,
+         Ellipsize(g_body_b, 15.f, current, S(kW - kPad * 2.f)));
+
+    // Launcher self-update pill: "Обновить до vX.Y", opens the release page.
+    g_update_button = ImVec4(0.f, 0.f, 0.f, 0.f);
+    if (app.launcher_update_available.load()) {
+        std::string update_version;
+        std::string update_url;
+        {
+            std::lock_guard<std::mutex> lock(app.mu);
+            update_version = app.launcher_update_version;
+            update_url = app.launcher_update_url;
+        }
+        if (!update_version.empty()) {
+            const std::string label = "Обновить до v" + update_version;
+            const float fs = 11.5f;
+            const ImVec2 ts = TextSize(g_body_b, fs, label);
+            const float pw = ts.x / g_scale + 26.f;
+            const float ph = 26.f;
+            const ImVec2 ua = P(kW - kPad - pw, 78.f);
+            const ImVec2 ub = P(kW - kPad, 78.f + ph);
+            g_update_button = ImVec4(kW - kPad - pw, 78.f, kW - kPad, 78.f + ph);
+
+            ImGui::SetCursorScreenPos(ua);
+            ImGui::InvisibleButton("##launcher-update", ImVec2(ub.x - ua.x, ub.y - ua.y));
+            const bool hovered = ImGui::IsItemHovered();
+            if (!g_input_locked && ImGui::IsItemClicked() && !update_url.empty()) OpenUrl(update_url);
+
+            dl->AddRectFilled(ua, ub, hovered ? Mix(kPrimary, IM_COL32_WHITE, 0.12f) : kPrimary, S(ph * 0.5f));
+            Text(dl, g_body_b, fs,
+                 P(kW - kPad - pw + (pw - ts.x / g_scale) * 0.5f, 78.f + (ph - ts.y / g_scale) * 0.5f),
+                 kPrimaryFg, label);
+        }
+    }
 
     const float content_w = kW - kFooterPad * 2.f;
     const float bw = (content_w - kFooterGap) * 0.5f;
@@ -497,37 +586,79 @@ void UiInit() {
     big_ranges_builder.AddText("0123456789.Bedrock");
     big_ranges_builder.BuildRanges(&g_big_ranges);
 
+    ImFontGlyphRangesBuilder version_ranges_builder;
+    version_ranges_builder.AddText("vV0123456789.");
+    version_ranges_builder.BuildRanges(&g_version_ranges);
+
     AddFontFromResource(105, 20.f, &g_display_m, nullptr);
     AddFontFromResource(106, 20.f, &g_display_b, nullptr);
     AddFontFromResource(107, 112.f, &g_display_xb, g_big_ranges.Data);
     AddFontFromResource(108, 28.f, &g_body_m, nullptr);
     AddFontFromResource(109, 28.f, &g_body_b, nullptr);
+    // Rasterised large so the version stays sharp when drawn big.
+    AddFontFromResource(106, 96.f, &g_version, g_version_ranges.Data);
 
     if (!g_display_m) g_display_m = io.Fonts->AddFontDefault();
     if (!g_display_b) g_display_b = g_display_m;
     if (!g_display_xb) g_display_xb = g_display_b;
     if (!g_body_m) g_body_m = io.Fonts->AddFontDefault();
     if (!g_body_b) g_body_b = g_body_m;
+    if (!g_version) g_version = g_display_b;
     io.FontDefault = g_body_m;
 }
 
 void UiDraw(AppState& app) {
     ImGuiIO& io = ImGui::GetIO();
-    g_last_switch = app.switch_view;
     g_scale = io.DisplaySize.y / kH;
     if (g_scale <= 0.f) g_scale = 1.f;
     app.now = NowSeconds();
 
+    // Flip-In-X runs when the window opens and on every tab switch.
+    if (!g_title_anim_primed) {
+        g_title_anim_primed = true;
+        g_title_anim_start = app.now;
+    }
+    if (app.switch_view != g_last_switch) {
+        g_last_switch = app.switch_view;
+        g_title_anim_start = app.now;
+    }
+    const float title_t = static_cast<float>((app.now - g_title_anim_start) / kTitleAnimSeconds);
+    g_input_locked = app.launcher_update_downloading.load();
+
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const bool main_view = !app.switch_view;
-    DrawShell(app, main_view);
+    DrawShell(app, main_view, title_t);
     if (main_view) DrawMain(app);
     else DrawSwitch(app);
 
-    // card outline, window controls on top
-    dl->AddRect(ImVec2(0.5f, 0.5f), P(kW - 0.5f, kH - 0.5f), kBorder, S(kRadius), 0, S(1.f));
+    // Card outline on top, slightly inside the window edge so no background
+    // pixel can leak past the frame.
+    dl->AddRect(P(0.75f, 0.75f), P(kW - 0.75f, kH - 0.75f), kBorder, S(kRadius - 0.75f), 0, S(1.5f));
     WindowControls();
 }
+void UiDrawUpdateOverlay() {
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    // The wash follows the card's rounded silhouette, otherwise the square
+    // window rect shows through the blur.
+    dl->AddRectFilled(ImVec2(0, 0), size, IM_COL32(14, 13, 18, 104), S(kRadius));
+
+    const ImVec2 c(size.x * 0.5f, size.y * 0.5f);
+    const float radius = S(23.f);
+    const float thickness = S(4.8f);
+    const float angle = static_cast<float>(ImGui::GetTime()) * 3.4f;
+
+    // One opaque arc with round caps, nothing else.
+    const float a0 = angle;
+    const float a1 = angle + 4.4f;
+    dl->PathArcTo(c, radius, a0, a1, 48);
+    dl->PathStroke(kPrimary, 0, thickness);
+    dl->AddCircleFilled(ImVec2(c.x + std::cos(a0) * radius, c.y + std::sin(a0) * radius), thickness * 0.5f,
+                        kPrimary, 16);
+    dl->AddCircleFilled(ImVec2(c.x + std::cos(a1) * radius, c.y + std::sin(a1) * radius), thickness * 0.5f,
+                        kPrimary, 16);
+}
+
 bool UiHitTest(int x, int y) {
     if (g_scale <= 0.f) return false;
     const float lx = static_cast<float>(x) / g_scale;
@@ -559,6 +690,9 @@ bool UiHitTest(int x, int y) {
         if (lx >= kW - kPad - 44.f && lx <= kW - kPad && ly >= kContentH - 40.f && ly <= kContentH - 16.f)
             return true;
     } else {
+        if (g_update_button.z > g_update_button.x && lx >= g_update_button.x && lx <= g_update_button.z &&
+            ly >= g_update_button.y && ly <= g_update_button.w)
+            return true;
         for (const ImVec4& r : g_version_buttons) {
             if (lx >= r.x && lx <= r.z && ly >= r.y && ly <= r.w) return true;
         }
