@@ -13,6 +13,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Resolve release notes
+        id: notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -f "release-notes/${TAG}.md" ]; then
+            echo "path=release-notes/${TAG}.md" >> "$GITHUB_OUTPUT"
+            echo "found release-notes/${TAG}.md"
+          else
+            echo "no release-notes/${TAG}.md, will generate notes"
+          fi
+
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
@@ -20,4 +32,5 @@ jobs:
             release-assets/CMPLX.exe
             release-assets/client.dll
           make_latest: true
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: ${{ steps.notes.outputs.path == '' }}
